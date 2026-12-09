@@ -15,7 +15,7 @@ button.alt{background:#fff}button.big{min-width:120px}input{font-size:16px;paddi
 <div id="home"><h1>Kvitlach</h1><p class="small">Play chips only. No real money.</p>
 <input id="name" placeholder="Your name" maxlength="16"><div id="joinhint" class="small"></div>
 <input id="code" placeholder="Table code (if you have one)">
-<button id="hostbtn" class="big">Host a table</button><button id="joinbtn" class="big alt">Join table</button></div>
+<button id="solobtn" class="big">Play alone</button><button id="hostbtn" class="big">Host a table</button><button id="joinbtn" class="big alt">Join table</button></div>
 <div id="game" style="display:none"></div><div class="foot">Play chips only. No real money, no gambling, no prizes. For fun.<br>&copy; 2026 Shmilu Weiss. All rights reserved. Card artwork is original and not affiliated with any card maker.</div><div id="status" class="small"></div>
 <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script><script>// Kvitlach engine, deck 1-12 (4 copies = 48 cards). Cards 2 and 11 are the framed "rose" cards.
 var COPIES=4;
@@ -76,17 +76,17 @@ function hostNewRound(){
  S.round++;S.phase='bet';S.deck=newDeck();S.bank.hand=[];S.bankDone=false;
  S.order.forEach(function(id){var p=S.players[id];p.hand=[];p.bet=0;p.delta=0;p.result='';
   p.status=ids.indexOf(id)>=0?'betting':'out'});
- S.msg='Players: place your bets.';broadcast()}
+ S.msg='Players: place your bets.';if(role==='solo')botsBet();broadcast()}
 function checkAllBet(){
  var left=S.order.filter(function(id){return S.players[id].status==='betting'&&S.players[id].online});
  if(left.length)return;
  S.order.forEach(function(id){var p=S.players[id];if(p.status==='bet'){drawTo(p);p.status='play';if(score(p.hand)===22)p.status='stand'}});
  if(!S.deck.length)S.deck=newDeck();S.bank.hand=[S.deck.pop()];
- S.phase='play';S.msg='Players: hit or stand.';checkAllDone()}
+ S.phase='play';S.msg='Players: hit or stand.';if(role==='solo')botsPlay();checkAllDone()}
 function checkAllDone(){
  if(S.phase!=='play')return;
  var left=S.order.filter(function(id){return S.players[id].status==='play'&&S.players[id].online});
- if(!left.length){S.phase='bank';S.msg='Banker draws. Hit or stand.'}}
+ if(!left.length){S.phase='bank';S.msg='Banker draws. Hit or stand.';if(role==='solo')autoBank()}}
 function hostHit(){if(S.phase!=='bank')return;if(!S.deck.length)S.deck=newDeck();S.bank.hand.push(S.deck.pop());
  if(score(S.bank.hand)<0||score(S.bank.hand)===22)hostStand();else broadcast()}
 function hostStand(){if(S.phase!=='bank')return;
@@ -103,6 +103,7 @@ function viewFor(id){
    return {id:pid,name:p.name,chips:p.chips,bet:p.bet,status:p.status,online:p.online,result:p.result,delta:p.delta,
     hand:mine?p.hand:p.hand.map(function(){return null}),total:mine&&p.hand.length?score(p.hand):null}})}}
 function broadcast(){
+ if(role==='solo'){V=viewFor('me');renderClient();return}
  S.order.forEach(function(id){var c=conns[id];if(c&&c.open)c.send({t:'state',v:viewFor(id)})});
  renderHost()}
 
@@ -119,7 +120,7 @@ function startJoin(code,name){
  peer.on('error',function(e){$('status').textContent=(e.type==='peer-unavailable')?'Table not found. Ask your friend for a fresh link.':'Connection problem: '+e.type});
  show('game');$('status').textContent='Connecting…';
 }
-function send(m){if(hostConn&&hostConn.open)hostConn.send(m)}
+function send(m){if(role==='solo'){hostMsg({peer:'me'},m);return}if(hostConn&&hostConn.open)hostConn.send(m)}
 
 // ---------- RENDER ----------
 function show(id){['home','game'].forEach(function(x){$(x).style.display=x===id?'block':'none'})}
@@ -145,6 +146,7 @@ function renderClient(){
   if(v.phase==='play'&&me.status==='play')h+='<button class="big" onclick="send({t:\'hit\'})">Hit</button><button class="big alt" onclick="send({t:\'stand\'})">Stand</button>';
   if(me.chips<MINBET&&v.phase!=='bet')h+='<div class="small">You are out of chips. Ask the banker to start a new table.</div>';
  }
+ if(role==='solo'&&(v.phase==='done'))h+='<button class="big" onclick="hostNewRound()">Next round</button><button class="big alt" onclick="location.reload()">Quit</button>';
  h+='</div>';$('game').innerHTML=h;
 }
 function placeBet(){send({t:'bet',amt:$('bet').value})}
@@ -171,10 +173,27 @@ function init(){
  var m=location.hash.match(/join=([a-z0-9]+)/);
  if(m){$('joinhint').textContent='Joining table '+m[1];$('hostbtn').style.display='none'}
  $('hostbtn').onclick=function(){var n=$('name').value.trim();if(!n)return $('name').focus();localStorage.setItem('kv_name',n);startHost(n)};
+ $('solobtn').onclick=function(){var n=$('name').value.trim()||'You';startSolo(n)};
  $('joinbtn').onclick=function(){var n=$('name').value.trim();if(!n)return $('name').focus();
   var code=m?m[1]:($('code').value.trim().toLowerCase());if(!code)return $('code').focus();
   localStorage.setItem('kv_name',n);startJoin(code,n)};
  if(m)$('code').style.display='none';
 }
 window.onload=init;
+
+// ---------- SOLO (computer plays the other seats and the bank) ----------
+function startSolo(name){
+ role='solo';myName=name;
+ S={code:'solo',phase:'lobby',players:{},order:[],bank:{name:'Computer',hand:[],chips:0},deck:[],msg:'',round:0};
+ [['me',name],['bot1','Avi'],['bot2','Moshe']].forEach(function(x){S.players[x[0]]={name:x[1],chips:START,bet:0,hand:[],status:'wait',online:true,delta:0};S.order.push(x[0])});
+ show('game');hostNewRound();
+}
+function botsBet(){['bot1','bot2'].forEach(function(id){var p=S.players[id];if(p.status!=='betting')return;
+ var a=Math.max(MINBET,Math.min(p.chips,10*(1+Math.floor(Math.random()*8))));p.bet=a;p.status='bet'})}
+function botsPlay(){['bot1','bot2'].forEach(function(id){var p=S.players[id];
+ while(p.status==='play'&&score(p.hand)<15)drawTo(p),afterDraw(p);
+ if(p.status==='play')p.status='stand'})}
+function autoBank(){
+ while(S.phase==='bank'){var sc=score(S.bank.hand);if(sc<0||sc>=17)break;if(!S.deck.length)S.deck=newDeck();S.bank.hand.push(S.deck.pop())}
+ hostStand()}
 </script></body></html>
